@@ -1,0 +1,4 @@
+elif msg.note == 72:
+                    v = config.current_volume_level
+                    sdk = "READY" if config.razer_uri else "OFFLINE"
+                    osd.update("M32 STATUS", f"SDK: {sdk} | VOL: {v}%", duration=4000)
