@@ -871,7 +871,7 @@ def midi_worker(osd):
                                     osd.update("MAIL", f"CHIUSE: {closed}", "Gmail windows")
                                 else:
                                     open_web_link("https://mail.google.com/mail/u/0/#inbox")  # noqa: F405
-                                    osd.update("BROWSER", "Apro Email nicola07valle")
+                                    osd.update("BROWSER", "Apro Email 1")
                             elif msg.note == 69:
                                 closed = _close_windows_by_title_keywords(["gmail", "inbox", "google mail"])
                                 if closed > 0:
@@ -882,7 +882,7 @@ def midi_worker(osd):
                                     osd.update("MAIL", f"CHIUSE: {closed}", "Gmail windows")
                                 else:
                                     open_web_link("https://mail.google.com/mail/u/1/#inbox")  # noqa: F405
-                                    osd.update("BROWSER", "Apro Email studente")
+                                    osd.update("BROWSER", "Apro Email 2")
                             elif msg.note == 70:
                                 closed = _close_windows_by_title_keywords(["gmail", "inbox", "google mail"])
                                 if closed > 0:
@@ -893,7 +893,7 @@ def midi_worker(osd):
                                     osd.update("MAIL", f"CHIUSE: {closed}", "Gmail windows")
                                 else:
                                     open_web_link("https://mail.google.com/mail/u/2/#inbox")  # noqa: F405
-                                    osd.update("BROWSER", "Apro Email nicolavalle11")
+                                    osd.update("BROWSER", "Apro Email 3")
                             elif msg.note == 71:
                                 show_fullscreen_image(os.path.join(BASE_DIR, "jesus_cross.png"))
                                 play_audio(os.path.join(BASE_DIR, "MI BOMBO.wav"))
