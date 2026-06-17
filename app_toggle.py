@@ -1,188 +1,222 @@
 import os, time
 import subprocess
+import traceback
 
 import psutil, pyautogui
+import win32gui, win32con
+from ctypes import cast, POINTER
 from pycaw.pycaw import AudioUtilities
 NOME_PROCESSO_YT = "YouTube Music.exe"
-DETACHED_FLAGS = 0x00000008 | 0x08000000
+DETACHED_FLAGS = 0x00000008
+def _find_exe(candidates: list[str]) -> str | None:
+    return next((p for p in candidates if p and os.path.exists(p)), None)
+def _is_process_running(process_name: str) -> bool:
+    target = (process_name or "").lower()
+    if target.endswith(".exe"): 
+        target = target[:-4]
+    for proc in psutil.process_iter(["name"]):
+        try:
+            pname = (proc.info["name"] or "").lower()
+            if target in pname:
+                return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return False
+def _kill_process_by_name(process_name: str) -> bool:
+    target = (process_name or "").lower()
+    if target.endswith(".exe"): 
+        target = target[:-4]
+    try:
+        for proc in psutil.process_iter(['pid', 'name']):
+            try:
+                pname = (proc.info['name'] or "").lower()
+                if target in pname:
+                    p = psutil.Process(proc.info['pid'])
+                    for child in p.children(recursive=True):
+                        child.kill()
+                    p.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        return True
+    except Exception as e:
+        print(f"⚠️ Errore kill fuzzy {process_name}: {e}")
+        return False
+def play_closing_sequence():
+    try:
+        play_audio("FAAH.mp3")
+    except Exception as e:
+        print(f"⚠️ Errore audio chiusura: {e}")
+def play_audio(file_path):
+    abs_path = os.path.abspath(file_path)
+    ps_command = (
+        "[void][System.Reflection.Assembly]::LoadWithPartialName('PresentationCore'); "
+        f"$m = New-Object System.Windows.Media.MediaPlayer; "
+        f"$m.Open('{abs_path}'); "
+        f"$m.Play(); "
+        "Start-Sleep -s 5; "
+        "$m.Close()"
+    )
+    try:
+        subprocess.Popen(
+            ["powershell", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", ps_command], 
+            creationflags=0x00000008
+        )
+        print("🔊 Suono forzato avviato con caricamento librerie.")
+    except Exception as e:
+        print(f"❌ Errore: {e}")
 def toggle_application(exe_path, process_name):
     if process_name is None:
         process_name = os.path.basename(exe_path)
-
-    # 1. CONTROLLO CHIUSURA (Aggressivo)
-    running_processes = [p for p in psutil.process_iter(['name']) if p.info['name'] and p.info['name'].lower() == process_name.lower()]
-    
-    if running_processes:
-        # Usiamo taskkill con /F (force) e /T (tree) per chiudere tutto, anche i sottoprocessi
-        subprocess.run(f'taskkill /f /im "{process_name}" /t', shell=True, capture_output=True)
+    if _is_process_running(process_name):
+        _kill_process_by_name(process_name)
         return "CLOSED"
-
-    # 2. APERTURA (Indipendente dallo schermo intero)
     if os.path.exists(exe_path):
-        # DETACHED_PROCESS: l'app nasce slegata da Python
-        # HIGH_PRIORITY_CLASS: dà un piccolo boost per "bucare" il focus del gioco
-        CREATE_NO_WINDOW = 0x08000000
         DETACHED_PROCESS = 0x00000008
-        
-        # Per Discord usiamo il comando specifico, per le altre l'exe diretto
         if "Discord" in exe_path:
             comando = f'"{exe_path}" --processStart Discord.exe'
         else:
             comando = f'"{exe_path}"'
-
         subprocess.Popen(
             comando, 
             shell=True, 
-            creationflags=DETACHED_PROCESS | CREATE_NO_WINDOW
+            creationflags=DETACHED_PROCESS
         )
         return "OPENED"
-    
     return "NOT_FOUND"
 def super_toggle(process_name, task_name):
-    # Usiamo nomi generici per beccare tutto il pacchetto HoYoverse
     targets = ["ZenlessZoneZero", "HoYoPlay", "acebase"]
-    
-    # Controllo se il gioco è effettivamente in esecuzione
-    is_running = False
-    for proc in psutil.process_iter(['name']):
-        try:
-            if any(t.lower() in (proc.info['name'] or "").lower() for t in targets):
-                is_running = True
-                break
-        except (psutil.AccessDenied, psutil.NoSuchProcess):
-            continue
-
+    is_running = any(_is_process_running(t) for t in targets)
     if is_running:
-        # --- LOGICA DI CHIUSURA FORZATA ---
-        # Costruiamo il comando PowerShell che hai testato con successo
-        # -WindowStyle Hidden evita che compaia la finestra nera che hai visto prima
-        ps_command = (
-            "Stop-Process -Name 'ZenlessZoneZero' -Force -ErrorAction SilentlyContinue; "
-            "Stop-Process -Name 'HoYoPlay' -Force -ErrorAction SilentlyContinue"
-        )
-        
-        subprocess.run([
-            "powershell", 
-            "-NoProfile", 
-            "-WindowStyle", "Hidden", 
-            "-Command", ps_command
-        ], capture_output=True)
-
-        # Piccolo delay per permettere all'anti-cheat di scaricarsi dai driver
-        time.sleep(1)
-        return "TERMINATED 🛑"
-
+        all_killed = True
+        for target_proc_name in targets:
+            if not _kill_process_by_name(target_proc_name):
+                all_killed = False
+        return "TERMINATED 🛑" if all_killed else "CLOSE_FAILED"
     else:
-        # --- LOGICA DI AVVIO ---
-        # Lancio tramite Task Scheduler per mantenere i privilegi Admin del gioco
         subprocess.Popen(f'schtasks /run /tn "{task_name}"', shell=True)
         return "LAUNCHED 🚀"
 def toggle_yt_music():
-    """ Toggle specifico per YT Music (senza pyautogui) """
-    is_running = False
-    for proc in psutil.process_iter(['name']):
-        try:
-            if proc.info['name'] and NOME_PROCESSO_YT.lower() in proc.info['name'].lower():
-                is_running = True
-                break
-        except: continue
-            
-    if is_running:
-        subprocess.run(f'taskkill /f /im "{NOME_PROCESSO_YT}" /t', shell=True, capture_output=True)
+    if _is_process_running(NOME_PROCESSO_YT):
+        _kill_process_by_name(NOME_PROCESSO_YT)
+        return "CLOSED"
     else:
-        # Sostituito pyautogui con apertura diretta per evitare blocchi fullscreen
-        # NOTA: Assicurati di avere il percorso corretto qui sotto
         user_home = os.path.expanduser("~")
         path_yt = os.path.join(user_home, r"AppData\Local\Programs\youtube-music\YouTube Music.exe")
-        subprocess.Popen(f'"{path_yt}"', shell=True, creationflags=DETACHED_FLAGS)
+        if os.path.exists(path_yt):
+            subprocess.Popen(f'"{path_yt}"', shell=True, creationflags=DETACHED_FLAGS)
+            return "OPENED"
+        return "NOT_FOUND"
 def set_app_volume(volume_level, app_name="YouTube Music.exe"):
-    """
-    Imposta il volume di un'app specifica.
-    volume_level: da 0 a 100
-    app_name: "YouTube Music.exe" o "chrome.exe" se lo usi da browser
-    """
     sessions = AudioUtilities.GetAllSessions()
     for session in sessions:
         interface = session.SimpleAudioVolume
         if session.Process and session.Process.name().lower() == app_name.lower():
-            # Trasforma 0-100 in 0.0-1.0
             interface.SetMasterVolume(volume_level / 100, None)
             return True
     return False
 def toggle_app_advanced(exe_path, process_name=None):
-    """
-    Apre tramite percorso, ma chiude cercando un nome processo specifico.
-    Se process_name è None, usa il nome del file nell'exe_path.
-    """
-    # Se non specifichiamo il processo, prendiamolo dal percorso (es. Discord.exe)
     if process_name is None:
         process_name = os.path.basename(exe_path)
-    
-    is_running = False
-    
-    # 1. CONTROLLO CHIUSURA (Cerca "Discord.exe")
-    for proc in psutil.process_iter(['name']):
-        try:
-            if proc.info['name'] and proc.info['name'].lower() == process_name.lower():
-                # Chiude l'albero dei processi (Discord ne apre molti)
-                subprocess.run(f'taskkill /f /im "{process_name}" /t', shell=True, capture_output=True)
-                is_running = True
-                # Non facciamo break subito perché Discord ha spesso 3-4 processi attivi
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-
-    if is_running:
+    if _is_process_running(process_name):
+        _kill_process_by_name(process_name)
         return "CLOSED"
-
-    # 2. CONTROLLO APERTURA (Lancia "Update.exe")
     if os.path.exists(exe_path):
-        # Lancia l'app senza bloccare Python e senza finestre nere
         subprocess.Popen(exe_path, shell=False, creationflags=subprocess.DETACHED_PROCESS)
         return "OPENED"
     else:
         return "NOT_FOUND"
 def toggle_discord():
-    # 1. Configurazione Percorsi
     local_appdata = os.getenv('LOCALAPPDATA')
-    # Il percorso dell'updater (il launcher ufficiale)
     update_exe = os.path.join(local_appdata, "Discord", "Update.exe")
-    # Il nome del processo da KILLARE
     process_to_kill = "Discord.exe"
-
-    # 2. Controllo se è già aperto
-    is_running = False
-    for proc in psutil.process_iter(['name']):
-        try:
-            if proc.info['name'] and proc.info['name'].lower() == process_to_kill.lower():
-                is_running = True
-                break
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-
-    if is_running:
-        # CHIUSURA: Killiamo tutti i processi "Discord.exe"
-        subprocess.run(f'taskkill /f /im "{process_to_kill}" /t', shell=True, capture_output=True)
+    if _is_process_running(process_to_kill):
+        _kill_process_by_name(process_to_kill)
         return "CLOSED"
     else:
-        # APERTURA: Questo è il comando "magico" che usa il collegamento sul Desktop
-        # Comando: "C:\...\Update.exe" --processStart Discord.exe
         comando = f'"{update_exe}" --processStart Discord.exe'
-        
         try:
-            subprocess.Popen(comando, shell=True)
+            subprocess.Popen(comando, shell=True, creationflags=0x00000008)
             return "OPENED"
         except Exception as e:
             print(f"Errore apertura: {e}")
             return "ERROR"
 def open_web_link(url):
     try:
-        subprocess.Popen(f'start "" "{url}"', shell=True, creationflags=0x08000000)
+        subprocess.Popen(f'start "" "{url}"', shell=True)
         return True
     except Exception as e:
         print(f"Errore apertura link: {e}")
         return False
+def get_system_apps():
+    apps = {}
+    search_paths = [
+        os.path.join(os.environ.get("ProgramData", "C:\\ProgramData"), "Microsoft\\Windows\\Start Menu\\Programs"),
+        os.path.join(os.environ.get("AppData", ""), "Microsoft\\Windows\\Start Menu\\Programs"),
+    ]
+    for path in search_paths:
+        if not os.path.exists(path): continue
+        for root, dirs, files in os.walk(path):
+            for file in files:
+                if file.lower().endswith((".lnk", ".url")):
+                    name = os.path.splitext(file)[0]
+                    if name not in apps and "uninstall" not in name.lower() and "manual" not in name.lower():
+                        apps[name] = os.path.join(root, file)
+    return apps
+def toggle_system_app(app_name):
+    name_low = app_name.lower()
+    if _is_process_running(name_low):
+        _kill_process_by_name(name_low)
+        return "CLOSED"
+    apps = get_system_apps()
+    if app_name in apps:
+        lnk_path = apps[app_name]
+        try:
+            import pythoncom
+            from win32com.client import Dispatch
+            pythoncom.CoInitialize()
+            shell = Dispatch("WScript.Shell")
+            shortcut = shell.CreateShortCut(lnk_path)
+            target_path = shortcut.Targetpath
+            if target_path and target_path.lower().endswith(".exe"):
+                exe_name = os.path.basename(target_path)
+                if _is_process_running(exe_name):
+                    _kill_process_by_name(exe_name)
+                    return "CLOSED"
+        except Exception:
+            pass
+        finally:
+            try: pythoncom.CoUninitialize()
+            except: pass
+        try:
+            subprocess.Popen(f'start "" "{lnk_path}"', shell=True)
+            return "OPENED"
+        except Exception as e:
+            print(f"Errore toggle system app: {e}")
+            return "ERROR"
+    return "NOT_FOUND"
+def _is_process_running_simple(name):
+    for proc in psutil.process_iter(['name']):
+        try:
+            if proc.info['name'] and name.lower() in proc.info['name'].lower():
+                return True
+        except: continue
+    return False
+def set_global_volume(val):
+    try:
+        from comtypes import CLSCTX_ALL
+        from pycaw.pycaw import IAudioEndpointVolume
+        devices = AudioUtilities.GetSpeakers()
+        interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+        volume = cast(interface, POINTER(IAudioEndpointVolume))
+        volume.SetMasterVolumeLevelScalar(val / 100, None)
+    except Exception as e:
+        print(f"Errore impostazione volume globale: {e}")
+def toggle_fxsound():
+    try:
+        pyautogui.hotkey("ctrl", "shift", "q")
+        return "TOGGLED"
+    except: return "ERROR"
 def kill_all_apps():
-    # Lista dei processi da chiudere (aggiungi qui quelli che usi)
     apps_to_kill = [
         "Discord.exe", 
         "YouTube Music.exe", 
@@ -201,35 +235,9 @@ def kill_all_apps():
     chiusi = 0
     for app in apps_to_kill:
         try:
-            # Verifichiamo se il processo esiste prima di provare a killarlo
-            # per evitare messaggi d'errore inutili in console
-            for proc in psutil.process_iter(['name']):
-                if proc.info['name'] and proc.info['name'].lower() == app.lower():
-                    subprocess.run(f'taskkill /f /im "{app}" /t', shell=True, capture_output=True)
+            if _is_process_running(app):
+                if _kill_process_by_name(app):
                     chiusi += 1
-                    break # Passa alla prossima app della lista
         except Exception as e:
             print(f"Errore durante la chiusura di {app}: {e}")
     return chiusi
-def play_audio(file_path):
-    abs_path = os.path.abspath(file_path)
-    
-    # Comando con caricamento manuale della libreria PresentationCore
-    ps_command = (
-        "[void][System.Reflection.Assembly]::LoadWithPartialName('PresentationCore'); "
-        f"$m = New-Object System.Windows.Media.MediaPlayer; "
-        f"$m.Open('{abs_path}'); "
-        f"$m.Play(); "
-        "Start-Sleep -s 5; "
-        "$m.Close()"
-    )
-
-    try:
-        # Usiamo Popen così non blocca lo script mentre suona
-        subprocess.Popen(
-            ["powershell", "-ExecutionPolicy", "Bypass", "-Command", ps_command],
-            creationflags=0x08000000 # Completamente invisibile
-        )
-        print("🔊 Suono forzato avviato con caricamento librerie.")
-    except Exception as e:
-        print(f"❌ Errore: {e}")

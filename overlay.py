@@ -1,6 +1,14 @@
 import sys
 import random
+import ctypes
 from PyQt6.QtWidgets import QApplication, QWidget, QLabel, QHBoxLayout, QVBoxLayout, QFrame
+
+# --- DPI AWARENESS PER PYQT6 ---
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(1)
+except:
+    ctypes.windll.user32.SetProcessDPIAware()
+
 from PyQt6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve
 from PyQt6.QtGui import QFont, QLinearGradient, QColor, QPalette, QBrush
 import pygetwindow as gw
